@@ -1,0 +1,5 @@
+node_modules
+.env
+# prywatne dane lokalizacyjne użyte do testów
+timeline.json
+real_day_track.gpx

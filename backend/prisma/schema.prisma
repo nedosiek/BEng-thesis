@@ -1,0 +1,65 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model media {
+  id            String      @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  trip_point_id String      @db.Uuid
+  storage_url   String
+  created_at    DateTime?   @default(now()) @db.Timestamptz(6)
+  trip_points   trip_points @relation(fields: [trip_point_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model trip_points {
+  id           String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  trip_id      String    @db.Uuid
+  name         String    @db.VarChar(255)
+  latitude     Float
+  longitude    Float
+  visited_at   DateTime? @db.Timestamptz(6)
+  order_index  Int?      @default(0)
+  description  String?
+  is_confirmed Boolean?  @default(false)
+  created_at   DateTime? @default(now()) @db.Timestamptz(6)
+  media        media[]
+  trips        trips     @relation(fields: [trip_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  photo_s3_key String?
+
+  @@index([latitude, longitude], map: "idx_trip_points_coords")
+  @@index([trip_id], map: "idx_trip_points_trip_id")
+}
+
+model trips {
+  id              String        @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id         String        @db.Uuid
+  title           String        @db.VarChar(255)
+  destination     String        @db.VarChar(255)
+  start_date      DateTime?     @db.Date
+  end_date        DateTime?     @db.Date
+  budget_estimate Decimal?      @db.Decimal(10, 2)
+  currency        String?       @default("PLN") @db.VarChar(10)
+  status          String?       @default("PLANNED") @db.VarChar(50)
+  s3_key          String?       @db.VarChar(500)
+  s3_url          String?
+  created_at      DateTime?     @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime?     @default(now()) @db.Timestamptz(6)
+  trip_points     trip_points[]
+  users           users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id], map: "idx_trips_user_id")
+}
+
+model users {
+  id            String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  email         String    @unique @db.VarChar(255)
+  name          String?   @db.VarChar(100)
+  password_hash String    @db.VarChar(255)
+  created_at    DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime? @default(now()) @db.Timestamptz(6)
+  trips         trips[]
+}
