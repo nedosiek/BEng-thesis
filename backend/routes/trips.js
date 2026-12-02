@@ -152,6 +152,10 @@ router.post('/plan', authenticateToken, async (req, res) => {
     res.json(plan);
   } catch (error) {
     console.error('Błąd generowania planu AI:', error);
+    // 503 po stronie Google to chwilowe przeciążenie, a nie błąd aplikacji - mówimy to użytkownikowi
+    if (/503|UNAVAILABLE|429|RESOURCE_EXHAUSTED/i.test(error.message)) {
+      return res.status(503).json({ error: 'Serwery AI są chwilowo przeciążone. Spróbuj ponownie za minutę.' });
+    }
     res.status(500).json({ error: 'Nie udało się wygenerować planu podróży.' });
   }
 });

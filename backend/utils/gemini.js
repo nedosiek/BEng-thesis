@@ -6,13 +6,34 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const CANDIDATE_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
-  'gemini-3.5-flash-lite'
+  'gemini-3.5-flash-lite',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash'
 ];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Czas w polskiej strefie - serwer może działać w UTC, a użytkownik oczekuje czasu lokalnego
 const TIME_FORMAT = { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Warsaw' };
+
+// Błędy chwilowe po stronie Google (503 UNAVAILABLE, 429 limit) - warto spróbować jeszcze raz
+const isTransientError = (err) => /503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|Timeout/i.test(String(err?.message || err));
+
+// Wywołuje fn() i przy błędzie chwilowym ponawia z rosnącą przerwą (2 s, 4 s...)
+async function withRetry(fn, attempts = 3) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientError(err) || i === attempts - 1) break;
+      await sleep(2000 * (i + 1));
+    }
+  }
+  throw lastErr;
+}
 
 // Promise.race z timeoutem, który sprząta po sobie (inaczej timer wisi nawet po sukcesie)
 function withTimeout(promise, ms, label) {
@@ -178,7 +199,7 @@ Parametry użytkownika:
 - Preferencje: ${preferences || 'zwiedzanie, lokalna kuchnia, spacer klimatycznymi uliczkami'}
 
 Wymagania merytoryczne:
-1. Każdy dzień w "timeline" MUSI zawierać od 4 do 6 różnorodnych punktów ułożonych geograficznie jeden po drugim (nie tylko główne zabytki, ale też klimatyczne uliczki, pomniki, punkty widokowe, kawiarnie, ukryte zakątki i przerwy na jedzenie).
+1. Każdy dzień w "timeline" MUSI zawierać ${days > 4 ? 'od 4 do 5' : 'od 4 do 6'} różnorodnych punktów ułożonych geograficznie jeden po drugim (nie tylko główne zabytki, ale też klimatyczne uliczki, pomniki, punkty widokowe, kawiarnie, ukryte zakątki i przerwy na jedzenie).
 2. Dla miejsc, gdzie ma to sens (świątynie, muzea, punkty widokowe, lokalne zasady), dodaj zwięzłą, praktyczną wskazówkę w polu "tip" (np. ubiór, rezerwacja biletów, najlepsza pora dnia, zachowanie). Jeśli nie jest potrzebna, wpisz null.
 3. W polu "recommendations" podaj 6 różnorodnych polecanych miejsc (zabytki, gastronomia, uliczki, natura).
 4. W polu "alternatives" podaj 6 dodatkowych, ciekawych miejsc (pomniki, uliczki, muzea, knajpy, punkty widokowe), które użytkownik może dodać do planu lub podmienić za istniejące punkty.
@@ -238,25 +259,36 @@ Zwróć WYŁĄCZNIE poprawny JSON (bez markdown \`\`\`json):
 }
 `;
 
+  // Długość odpowiedzi rośnie z liczbą dni (7 dni ≈ 40 punktów w JSON-ie). Stały limit 4096 tokenów
+  // ucinał JSON w połowie, a JSON.parse wtedy zawsze się wywalał. Do limitu wliczają się też tokeny "myślenia" modelu.
+  const maxTokens = Math.min(6000 + days * 2500, 32000);
+  const timeoutMs = 40000 + days * 10000;
+
   let lastError = null;
 
   for (const model of CANDIDATE_MODELS) {
     try {
       console.log(`[Gemini Planer] Próba: model=${model}...`);
 
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            maxOutputTokens: 4096,
-            temperature: 0.7,
-            responseMimeType: 'application/json',
-          },
-        }),
-        35000,
-        model
+      const response = await withRetry(() =>
+        withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              maxOutputTokens: maxTokens,
+              temperature: 0.7,
+              responseMimeType: 'application/json',
+            },
+          }),
+          timeoutMs,
+          model
+        )
       );
+      const finishReason = response.candidates?.[0]?.finishReason;
+      if (finishReason && finishReason !== 'STOP') {
+        throw new Error(`Odpowiedź przerwana (finishReason=${finishReason}), prawdopodobnie za długa`);
+      }
       const rawText = response.text.replace(/```json|```/g, '').trim();
       const parsedPlan = JSON.parse(rawText);
 
